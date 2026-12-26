@@ -29,6 +29,7 @@ const callAssoc = rpc.declare({ object: 'iwinfo', method: 'assoclist', params: [
 
 const callSurvey = rpc.declare({ object: 'iwinfo', method: 'survey', params: [ 'device' ], expect: { results: [] } });
 const callPorts = rpc.declare({ object: 'luci', method: 'getBuiltinEthernetPorts', expect: { result: [] } });
+const callSwconfigPorts = rpc.declare({ object: 'luci', method: 'getSwconfigPortState', params: [ 'switch' ], expect: { result: [] } });
 const callSensors = rpc.declare({ object: 'luci.aether', method: 'sensors', expect: { sensors: [] } });
 const callHints = rpc.declare({ object: 'luci-rpc', method: 'getHostHints', expect: { '': {} } });
 const callHosts = rpc.declare({ object: 'luci.aether', method: 'hosts', expect: { hosts: {} } });
@@ -475,7 +476,7 @@ return baseclass.extend({
 		this.builtin = builtin;
 		this.sensors = sensors.map((s) => Object.assign(s, { name: lib.sensorName(s, wifi) }));
 		this.showBands();
-		this.showPorts();
+		await this.showPorts();
 		this.showTemps();
 		this.wg = wg;
 		this.showVpn();
@@ -786,18 +787,21 @@ return baseclass.extend({
 	},
 
 	/* the router's own jacks, WAN first */
-	showPorts() {
+	async showPorts() {
+		const swState = await callSwconfigPorts('switch0').catch(() => []);
 		const { devs, wan } = this.model;
 		const list = this.builtin.filter((p) => devs[p.device])
 			.sort((a, b) => (b.role == 'wan') - (a.role == 'wan') || L.naturalCompare(a.device, b.device));
-		const key = JSON.stringify(list.map((p) => [ p.device, devs[p.device].link?.carrier, devs[p.device].link?.speed ]));
+		const swport = (d) => d == 'eth0.1' ? 1 : d == 'eth0.2' ? 0 : null;
+		const key = JSON.stringify(list.map((p) => [ p.device, swState.find((x) => x.port == swport(p.device))?.link, swState.find((x) => x.port == swport(p.device))?.speed ]));
 
 		if (key == this.portKey)
 			return;
 
 		this.portKey = key;
 		this.ports = list.map((p) => {
-			const up = !!devs[p.device].link?.carrier, speed = devs[p.device].link?.speed || 0;
+			const st = swState.find((x) => x.port == swport(p.device));
+			const up = st ? !!st.link : !!devs[p.device].link?.carrier, speed = st ? (st.speed || 0) : (devs[p.device].link?.speed || 0);
 			const color = !up ? 'var(--ae-jack-off)' : speed >= 2500 ? DOWN : speed >= 1000 ? UP : AMBER;
 			const isWan = p.device == wan?.l3_device;
 			const pic = svg('svg', { viewBox: '0 0 80 98', 'aria-hidden': 'true' });
@@ -823,7 +827,7 @@ return baseclass.extend({
 			const back = pic.appendChild(svg('circle', { cx: 42, r: 2.4, fill: isWan ? DOWN : UP, opacity: 0 }));
 			const num = E('small', {}, [ up ? '' : _('no link') ]);
 			const tip = E('div', { 'class': 'ae-tip', 'role': 'tooltip' });
-			const name = p.role == 'wan' ? 'WAN' : p.device.replace(/^lan(\d+)$/, 'LAN $1');
+			const name = p.role == 'wan' ? 'WAN' : p.role == 'lan' ? 'LAN' : p.device.replace(/^lan(\d+)$/, 'LAN $1');
 
 			return {
 				id: isWan ? 'net' : 'dev:' + p.device, device: p.device, name, tip, up, led, down, back, num, phase: 0, a: 0, b: 0,
